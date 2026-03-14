@@ -1,0 +1,16 @@
+{
+  "appId": "com.calendar.app",
+  "appName": "苹果风格日历",
+  "webDir": ".",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
+
+
+
+

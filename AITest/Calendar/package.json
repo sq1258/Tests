@@ -1,0 +1,44 @@
+{
+  "name": "apple-style-calendar",
+  "version": "1.0.0",
+  "description": "苹果风格日历系统",
+  "main": "electron-main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win",
+    "build:android": "npx cap sync android && npx cap open android"
+  },
+  "keywords": ["calendar", "electron", "capacitor"],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^28.0.0",
+    "electron-builder": "^24.9.1"
+  },
+  "dependencies": {
+    "@capacitor/android": "^5.5.1",
+    "@capacitor/core": "^5.5.1"
+  },
+  "build": {
+    "appId": "com.calendar.app",
+    "productName": "苹果风格日历",
+    "win": {
+      "target": ["nsis"],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    },
+    "files": [
+      "index.html",
+      "styles.css",
+      "script.js",
+      "electron-main.js",
+      "package.json"
+    ]
+  }
+}
+
