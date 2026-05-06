@@ -1,0 +1,5 @@
+# 调整语言识别
+*.m linguist-language=MATLAB
+*.lng linguist-language=Lingo
+*.css linguist-vendored
+*.html linguist-vendored
