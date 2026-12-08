@@ -1,0 +1,49 @@
+# ─────────────────────────────────────────────
+# ARIADNE 盲人导航系统依赖清单
+# ─────────────────────────────────────────────
+# 安装命令（推荐使用清华镜像）：
+# pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 核心依赖（必须安装）
+requests>=2.31.0
+httpx>=0.26.0
+opencv-python-headless>=4.8.0    # 树莓派用headless版，节省空间
+numpy>=1.24.0
+
+# 导航
+# gpsd-py3>=0.3.0                # 树莓派GPS，可选
+
+# 视觉模型（根据硬件选择其一）
+ultralytics>=8.0.0               # YOLOv8n，推荐
+
+# ASR 语音识别（选其一）
+vosk>=0.3.45                     # 离线，推荐树莓派
+sounddevice>=0.4.6
+# openai-whisper>=20231117       # Whisper tiny，备选，较大
+
+# TTS 语音合成（选其一）
+# espeak-ng 通过系统包安装：sudo apt install espeak-ng
+# edge-tts>=6.1.9                # 在线，音质好，需联网
+# TTS>=0.22.0                    # Coqui，本地高质量，较大
+
+# LLM 推理（Ollama 通过系统安装，非pip）
+# 安装Ollama: curl -fsSL https://ollama.com/install.sh | sh
+# 拉取模型:   ollama pull qwen2.5:3b
+# 拉取视觉:   ollama pull llava:7b（可选，用于场景描述）
+
+# ─────────────────────────────────────────────
+# 树莓派 系统级依赖（apt）：
+# sudo apt update
+# sudo apt install -y espeak-ng mpg123 python3-pyaudio
+# sudo apt install -y libopencv-dev python3-opencv
+# sudo apt install -y portaudio19-dev
+
+# Android 打包（选用Kivy）：
+# pip install buildozer kivy
+# 然后在项目根目录运行: buildozer android debug
+
+# ─────────────────────────────────────────────
+# 模型文件下载（放入 models/ 目录）：
+# YOLOv8n: 自动下载，或手动从 https://github.com/ultralytics/assets/releases 获取
+# Vosk中文: https://alphacephei.com/vosk/models/vosk-model-cn-0.22.zip
+# ─────────────────────────────────────────────

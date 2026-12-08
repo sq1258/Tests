@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Apple Style Calendar</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- 顶部状态栏（模仿 macOS 顶栏感觉） -->
+      <header class="app-header">
+        <div class="window-controls">
+          <span class="dot dot-red"></span>
+          <span class="dot dot-amber"></span>
+          <span class="dot dot-green"></span>
+        </div>
+        <div class="header-center">
+          <span class="today-button" id="todayButton">今天</span>
+          <div class="month-switcher">
+            <button class="icon-button" id="prevMonthBtn" aria-label="上一月">
+              ‹
+            </button>
+            <div class="current-month" id="currentMonthLabel"></div>
+            <button class="icon-button" id="nextMonthBtn" aria-label="下一月">
+              ›
+            </button>
+          </div>
+        </div>
+        <div class="header-right">
+          <span class="app-title">日历</span>
+        </div>
+      </header>
+
+      <main class="app-main">
+        <!-- 左侧：迷你月视图 + 切换 -->
+        <aside class="sidebar">
+          <div class="mini-calendar">
+            <div class="mini-header">
+              <span class="mini-month" id="miniMonthLabel"></span>
+            </div>
+            <div class="mini-weekdays">
+              <span>日</span>
+              <span>一</span>
+              <span>二</span>
+              <span>三</span>
+              <span>四</span>
+              <span>五</span>
+              <span>六</span>
+            </div>
+            <div class="mini-grid" id="miniCalendarGrid"></div>
+          </div>
+
+          <div class="sidebar-section">
+            <div class="sidebar-section-title">视图</div>
+            <div class="segmented-control">
+              <button class="segment active" data-view="month" id="viewMonthBtn">
+                月
+              </button>
+              <button class="segment" data-view="week" id="viewWeekBtn">
+                周
+              </button>
+              <button class="segment" data-view="day" id="viewDayBtn">
+                日
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 右侧：主月视图 + 简单事件列表 -->
+        <section class="calendar-section">
+          <div class="weekdays-row">
+            <span>日</span>
+            <span>一</span>
+            <span>二</span>
+            <span>三</span>
+            <span>四</span>
+            <span>五</span>
+            <span>六</span>
+          </div>
+          <div class="month-grid" id="monthGrid"></div>
+        </section>
+
+        <aside class="detail-pane">
+          <div class="detail-header">
+            <div class="detail-date" id="detailDateLabel"></div>
+            <div class="detail-sub" id="detailSubLabel"></div>
+            <button class="add-event-button" id="addEventButton">
+              ＋ 新增事件
+            </button>
+          </div>
+          <div class="detail-events" id="eventList">
+            <div class="empty-state">
+              暂无事件<br />
+              <span class="empty-state-sub">可以在这里展示你自己的日程数据</span>
+            </div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <!-- 新增 / 编辑事件弹窗 -->
+    <div class="modal-backdrop" id="eventModalBackdrop">
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="eventModalTitle">
+        <div class="modal-header">
+          <div class="modal-title" id="eventModalTitle">新增事件</div>
+          <button class="modal-close" id="eventModalCloseBtn">✕</button>
+        </div>
+        <form class="modal-body" id="eventForm">
+          <div class="form-row">
+            <label class="form-label">标题</label>
+            <input
+              class="form-input"
+              type="text"
+              id="eventTitleInput"
+              placeholder="例如：产品评审会议"
+              required
+            />
+          </div>
+          <div class="form-row form-row-inline">
+            <div class="form-col">
+              <label class="form-label">日期</label>
+              <input class="form-input" type="date" id="eventDateInput" required />
+            </div>
+            <div class="form-col">
+              <label class="form-label">时间</label>
+              <input
+                class="form-input"
+                type="text"
+                id="eventTimeInput"
+                placeholder="例如：10:00–11:30 或 全天"
+              />
+            </div>
+          </div>
+          <div class="form-row form-row-inline">
+            <div class="form-col">
+              <label class="form-label">分类</label>
+              <select class="form-input" id="eventCategoryInput">
+                <option value="work">工作</option>
+                <option value="life">生活</option>
+                <option value="study">学习</option>
+                <option value="entertainment">娱乐</option>
+                <option value="social">社交</option>
+              </select>
+            </div>
+            <div class="form-col">
+              <label class="form-label">地点</label>
+              <input
+                class="form-input"
+                type="text"
+                id="eventLocationInput"
+                placeholder="例如：会议室 A / 线上"
+              />
+            </div>
+          </div>
+          <div class="form-row">
+            <label class="form-label">备注</label>
+            <textarea
+              class="form-input"
+              id="eventRemarkInput"
+              rows="3"
+              placeholder="用于补充说明这个事件的具体内容…"
+            ></textarea>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="ghost-button" id="eventDeleteBtn">
+              删除
+            </button>
+            <div class="modal-footer-right">
+              <button type="button" class="ghost-button" id="eventCancelBtn">
+                取消
+              </button>
+              <button type="submit" class="primary-button">
+                保存
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script src="script.js"></script>
+  </body>
+  </html>
+
+

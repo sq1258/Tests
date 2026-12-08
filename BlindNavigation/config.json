@@ -1,0 +1,22 @@
+{
+  "map_provider": "baidu",
+  "baidu_ak": "请填入您的百度地图AK",
+  "amap_key": "请填入您的高德地图Key",
+
+  "llm_backend": "ollama",
+  "llm_model": "qwen2.5:3b",
+  "llm_base_url": "http://localhost:11434",
+  "vision_model": "yolov8n",
+
+  "tts_engine": "espeak",
+  "asr_engine": "vosk",
+  "vosk_model_path": "models/vosk-model-cn-0.22",
+
+  "camera_index": 0,
+  "vibration_enabled": false,
+  "audio_output": "default",
+
+  "announce_interval": 3.0,
+  "obstacle_warn_distance": 2.0,
+  "tactile_path_check": true
+}
