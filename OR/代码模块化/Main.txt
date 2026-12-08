@@ -1,0 +1,95 @@
+# ================================================================
+# 模块: Main (命令行入口)
+# 来源: OR_Solver2.py Part 9
+# 功能: 解析命令行参数，选择数据来源，执行求解并输出摘要
+# 依赖: import sys, argparse;
+#       ORLoadExcel (load_lp_model_from_excel),
+#       SampleModels (get_sample_model_1/2, get_production_model),
+#       SolveProblem (solve_lp),
+#       Utils (_fmt)
+# ================================================================
+
+import sys
+
+
+def main():
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="运筹与优化 — 线性规划全自动求解器 (两阶段法)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例:
+  python OR_Solver2.py                      # 使用默认生产模型
+  python OR_Solver2.py --excel 模型.xlsx     # 从 Excel 读取
+  python OR_Solver2.py --sample 1            # 使用 SampleModel1
+  python OR_Solver2.py --sample 2            # 使用 SampleModel2 (混合约束)
+  python OR_Solver2.py --solve-dual          # 同时求解对偶问题
+        """
+    )
+    parser.add_argument("--excel", type=str, default=None,
+                        help="从指定 Excel 文件读取模型")
+    parser.add_argument("--sample", type=int, default=0,
+                        choices=[0, 1, 2],
+                        help="使用内置示例模型: 0=生产模型(默认), 1=六变量多目标, 2=混合约束")
+    parser.add_argument("--solve-dual", action="store_true",
+                        help="同时构建并求解对偶问题")
+    parser.add_argument("--obj-index", type=int, default=0,
+                        help="使用的目标函数索引 (默认 0)")
+
+    args = parser.parse_args()
+
+    # 选择数据来源
+    if args.excel:
+        try:
+            model = load_lp_model_from_excel(args.excel)
+            print(f"[INFO] 已从 Excel 文件加载模型: {args.excel}")
+        except FileNotFoundError:
+            print(f"[ERROR] 找不到文件: {args.excel}")
+            sys.exit(1)
+        except Exception as e:
+            print(f"[ERROR] 读取 Excel 失败: {e}")
+            sys.exit(1)
+    elif args.sample == 1:
+        model = get_sample_model_1()
+        print("[INFO] 使用内置示例: SampleModel1 (六变量多目标生产模型)")
+    elif args.sample == 2:
+        model = get_sample_model_2()
+        print("[INFO] 使用内置示例: SampleModel2 (混合约束: <=, >=, ==)")
+    else:
+        model = get_production_model()
+        print("[INFO] 使用内置示例: 生产模型 (max 3x1+5x2)")
+
+    # 执行完整求解流水线
+    results = solve_lp(
+        model,
+        obj_index=args.obj_index,
+        solve_dual=args.solve_dual,
+        verbose=True
+    )
+
+    # 最终摘要
+    sr = results["solve_result"]
+    print("\n" + "#" * 60)
+    print("#  求解完成摘要")
+    print("#" * 60)
+    if sr["status"] == "Optimal":
+        sense = model["objectives"][args.obj_index]["sense"]
+        label = "最大值" if sense == "max" else "最小值"
+        sol_str = ", ".join(f"{k}={_fmt(v)}" for k, v in sr["solution"].items())
+        print(f"#  状态: 最优")
+        print(f"#  {label}: {_fmt(sr['optimal_value'])}")
+        print(f"#  解:   {sol_str}")
+        if "sensitivity" in results:
+            ra = results["sensitivity"]["resource_analysis"]
+            sp_str = ", ".join(_fmt(r["shadow_price"]) for r in ra)
+            print(f"#  影子价格: [{sp_str}]")
+    else:
+        print(f"#  状态: {sr['status']}")
+        if "message" in sr:
+            print(f"#  说明: {sr['message']}")
+    print("#" * 60)
+
+
+if __name__ == "__main__":
+    main()

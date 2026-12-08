@@ -1,0 +1,135 @@
+def solve_simplex_big_m(standard_model):
+    """
+    纯 Python 底层实现：大M单纯形法求解器
+    输入：经过 transform_to_standard_form 转换后的标准型模型
+    """
+    # 1. 基础数据准备
+    variables = standard_model["variables"]
+    c_std = list(standard_model["c"])
+    A = [list(row) for row in standard_model["A"]]
+    b = list(standard_model["b"])
+    basis = list(standard_model["initial_basis"])
+    n_orig = standard_model["original_var_count"]
+    n_total = len(variables)
+    m = len(A)
+
+    # 2. 动态自适应计算大 M 值 (避免硬编码导致的数值溢出)
+    max_c = max([abs(x) for x in c_std[:n_orig]] + [1.0])
+    max_b = max([abs(x) for x in b] + [1.0])
+    M = max(max_c, max_b) * 1000.0  # 选取一个安全且足够大的 M
+
+    # 3. 将大 M 惩罚加入到目标函数中 (人工变量系数设为 -M)
+    # 查找人工变量的索引区间
+    n_slack = standard_model["slack_var_count"]
+    n_art = standard_model["artificial_var_count"]
+    for i in range(n_total - n_art, n_total):
+        c_std[i] = -M
+
+    # 4. 构建单纯形表 (Simplex Tableau)
+    # Tableau 结构: m 行, (n_total + 1) 列。最后一列是 RHS (b)
+    tableau = []
+    for i in range(m):
+        tableau.append(A[i] + [b[i]])
+
+    # 5. 【核心前置步】：更新目标函数行的检验数 (教科书上的初次基变换)
+    # 因为初始基中包含人工变量，而人工变量在目标函数中系数为 -M，
+    # 我们必须把基变量对应的检验数强行归 0。
+    # 目标函数行单独维护：reduced_costs = c_std - z
+    # 在本代码中，我们直接用教科书通用的 reduced_costs = c_std[j] - sum(c_basis[i] * A[i][j])
+    
+    def get_reduced_costs(tab, bas, c_vector):
+        rc = [0.0] * n_total
+        for j in range(n_total):
+            z_j = 0.0
+            for i in range(m):
+                c_b = c_vector[bas[i]]
+                z_j += c_b * tab[i][j]
+            rc[j] = c_vector[j] - z_j
+        return rc
+
+    # 6. 单纯形法主循环 (Simplex Iteration)
+    max_iterations = 500
+    iteration = 0
+    
+    while iteration < max_iterations:
+        iteration += 1
+        
+        # 6.1 计算当前所有变量的检验数
+        rc = get_reduced_costs(tableau, basis, c_std)
+        
+        # 6.2 最优性检验 (Max 问题：若所有检验数 <= 1e-9，则达到最优)
+        entering_var = -1
+        max_rc = 1e-9
+        for j in range(n_total):
+            if rc[j] > max_rc:
+                max_rc = rc[j]
+                entering_var = j
+                
+        if entering_var == -1:
+            # 已经无法再优化，退出循环
+            break
+            
+        # 6.3 选出基变量 (Ratio Test / 最小比值原则)
+        leaving_row = -1
+        min_ratio = float('inf')
+        
+        for i in range(m):
+            val = tableau[i][entering_var]
+            if val > 1e-9: # 只考虑正的系数
+                ratio = tableau[i][-1] / val
+                if ratio < min_ratio:
+                    min_ratio = ratio
+                    leaving_row = i
+                    
+        if leaving_row == -1:
+            return {"status": "Unbounded", "message": "原问题无界！"}
+
+        # 6.4 旋转操作 (Pivot Operation) - 纯手写高斯-约旦消元
+        pivot_element = tableau[leaving_row][entering_var]
+        
+        # 轴行归一化
+        for j in range(len(tableau[leaving_row])):
+            tableau[leaving_row][j] /= pivot_element
+            
+        # 其他行消元
+        for i in range(m):
+            if i != leaving_row:
+                factor = tableau[i][entering_var]
+                for j in range(len(tableau[i])):
+                    tableau[i][j] -= factor * tableau[leaving_row][j]
+                    
+        # 更新基变量索引
+        basis[leaving_row] = entering_var
+
+    # 7. 解的后处理与解析
+    if iteration >= max_iterations:
+        return {"status": "Unknown", "message": "达到最大迭代次数，可能陷入循环。"}
+
+    # 提取变量的解
+    solution = {var: 0.0 for var in variables}
+    for i in range(m):
+        solution[variables[basis[i]]] = tableau[i][-1]
+
+    # 检查人工变量是否依然在基中且大于 0 (若大于0，则原问题无可行解)
+    for i in range(n_total - n_art, n_total):
+        if solution[variables[i]] > 1e-5:
+            return {"status": "Infeasible", "message": "原问题无可行解（人工变量无法消除）"}
+
+    # 计算最终的最优目标值
+    # 如果原问题是 min，转换时乘以了 -1，现在需要转回来
+    opt_val = sum(standard_model["c"][basis[i]] * tableau[i][-1] for i in range(m))
+    if standard_model["is_converted_from_min"]:
+        opt_val = -opt_val
+
+    # 提取最终用于影子价格（Sensitivity Analysis）的核心矩阵信息
+    # 影子价格对应的就是最后一版单纯形表里，松弛变量对应的检验数的相反数（针对Max问题）
+    # 为了后续灵敏度分析，我们把最终的 Tableau 和 Basis 传出去
+    return {
+        "status": "Optimal",
+        "optimal_value": opt_val,
+        "solution": {v: solution[v] for v in variables[:n_orig]}, # 只返回原始决策变量的解
+        "full_solution": solution,
+        "final_tableau": tableau,
+        "final_basis": basis,
+        "reduced_costs": rc
+    }

@@ -1,0 +1,142 @@
+import math, copy
+
+def solve_branch_and_bound(model_data):
+    obj_info = model_data["objectives"][0]
+    sense, c_orig = obj_info["sense"], list(obj_info["c"])
+    if sense == "min": c_orig = [-val for val in c_orig]
+        
+    vars_list, var_types = model_data["variables"], model_data["var_types"]
+    var_bounds, A_orig, b_orig = model_data["var_bounds"], model_data["A"], model_data["b"]
+    con_types = model_data["con_types"]
+    
+    integer_indices = [i for i, v in enumerate(vars_list) if "整型" in var_types[v]]
+    global_best = {"obj": -math.inf, "x": None}
+
+    # 基础约束初始化（结合 A 矩阵与 Bounds）
+    base_constraints = [(list(row), t, b) for row, t, b in zip(A_orig, con_types, b_orig)]
+    for i, var in enumerate(vars_list):
+        lb, ub = var_bounds[var]
+        if lb != -math.inf and lb != 0.0:
+            row = [0.0] * len(vars_list); row[i] = 1.0
+            base_constraints.append((row, ">=", lb))
+        if ub != math.inf:
+            row = [0.0] * len(vars_list); row[i] = 1.0
+            base_constraints.append((row, "<=", ub))
+
+    def solve_lp_relaxation(extra_constraints):
+        all_cons = base_constraints + extra_constraints
+        var_mapping, curr_idx = [], 0
+        for i, var in enumerate(vars_list):
+            lb, ub = var_bounds[var]
+            if lb == -math.inf and ub == math.inf:
+                var_mapping.append(('free', curr_idx, curr_idx + 1)); curr_idx += 2
+            else:
+                var_mapping.append(('shift', curr_idx, lb if lb != -math.inf else 0.0)); curr_idx += 1
+                
+        lp_num_vars = curr_idx
+        lp_c, c_shift_constant = [0.0] * lp_num_vars, 0.0
+        for i, mapping in enumerate(var_mapping):
+            if mapping[0] == 'free':
+                lp_c[mapping[1]], lp_c[mapping[2]] = c_orig[i], -c_orig[i]
+            else:
+                lp_c[mapping[1]] = c_orig[i]; c_shift_constant += c_orig[i] * mapping[2]
+                
+        lp_A, lp_b = [], []
+        for row_coef, c_type, val_b in all_cons:
+            new_row, new_b = [0.0] * lp_num_vars, val_b
+            for i, mapping in enumerate(var_mapping):
+                if mapping[0] == 'free':
+                    new_row[mapping[1]], new_row[mapping[2]] = row_coef[i], -row_coef[i]
+                else:
+                    new_row[mapping[1]] = row_coef[i]; new_b -= row_coef[i] * mapping[2]
+            if c_type == ">=":
+                new_row = [-v for v in new_row]; new_b = -new_b
+            lp_A.append(new_row); lp_b.append(new_b)
+
+        # 构建单纯形表并运行对偶机制转正基底
+        num_constraints = len(lp_A)
+        n_all = lp_num_vars + num_constraints
+        tab = []
+        for i in range(num_constraints):
+            row = list(lp_A[i]) + [0.0] * num_constraints + [lp_b[i]]
+            row[lp_num_vars + i] = 1.0; tab.append(row)
+        tab.append([-v for v in lp_c] + [0.0] * num_constraints + [0.0])
+        
+        while True:
+            pivot_row = -1; min_b = -1e-9
+            for i in range(num_constraints):
+                if tab[i][n_all] < min_b: min_b = tab[i][n_all]; pivot_row = i
+            if pivot_row == -1: break
+            pivot_col = -1; min_ratio = math.inf
+            for j in range(n_all):
+                if tab[pivot_row][j] < -1e-9:
+                    ratio = tab[num_constraints][j] / tab[pivot_row][j]
+                    if ratio < min_ratio: min_ratio = ratio; pivot_col = j
+            if pivot_col == -1: return None
+            p_val = tab[pivot_row][pivot_col]
+            tab[pivot_row] = [v / p_val for v in tab[pivot_row]]
+            for i in range(len(tab)):
+                if i != pivot_row:
+                    factor = tab[i][pivot_col]
+                    tab[i] = [v - factor * pv for v, pv in zip(tab[i], tab[pivot_row])]
+
+        # 主单纯形迭代
+        while True:
+            pivot_col = -1; min_val = -1e-9
+            for j in range(n_all):
+                if tab[num_constraints][j] < min_val: min_val = tab[num_constraints][j]; pivot_col = j
+            if pivot_col == -1: break
+            pivot_row = -1; min_ratio = math.inf
+            for i in range(num_constraints):
+                val = tab[i][pivot_col]
+                if val > 1e-9:
+                    ratio = tab[i][n_all] / val
+                    if ratio < min_ratio: min_ratio = ratio; pivot_row = i
+            if pivot_row == -1: return None
+            p_val = tab[pivot_row][pivot_col]
+            tab[pivot_row] = [v / p_val for v in tab[pivot_row]]
+            for i in range(len(tab)):
+                if i != pivot_row:
+                    factor = tab[i][pivot_col]
+                    tab[i] = [v - factor * pv for v, pv in zip(tab[i], tab[pivot_row])]
+
+        # 解的逆变换
+        sol_lp = [0.0] * lp_num_vars
+        for j in range(lp_num_vars):
+            col_vals = [tab[i][j] for i in range(num_constraints)]
+            if col_vals.count(1.0) == 1 and col_vals.count(0.0) == num_constraints - 1:
+                sol_lp[j] = tab[col_vals.index(1.0)][n_all]
+        orig_sol = [0.0] * len(vars_list)
+        for i, mapping in enumerate(var_mapping):
+            orig_sol[i] = sol_lp[mapping[1]] - sol_lp[mapping[2]] if mapping[0] == 'free' else sol_lp[mapping[1]] + mapping[2]
+        return tab[num_constraints][n_all] + c_shift_constant, orig_sol
+
+    # 分支定界 DFS 逻辑
+    def bb_dfs(extra_constraints):
+        nonlocal global_best
+        lp_res = solve_lp_relaxation(extra_constraints)
+        if lp_res is None or lp_res[0] <= global_best["obj"] + 1e-7: return
+        lp_obj, lp_sol = lp_res
+        
+        b_var, max_frac = -1, -1.0
+        for idx in integer_indices:
+            frac = abs(lp_sol[idx] - round(lp_sol[idx]))
+            if frac > 1e-5 and frac > max_frac: max_frac = frac; b_var = idx
+                    
+        if b_var == -1:
+            if lp_obj > global_best["obj"]: global_best["obj"], global_best["x"] = lp_obj, lp_sol
+            return
+
+        var_val = lp_sol[b_var]
+        l_row, r_row = [0.0] * len(vars_list), [0.0] * len(vars_list)
+        l_row[b_var], r_row[b_var] = 1.0, 1.0
+        bb_dfs(extra_constraints + [(l_row, "<=", float(math.floor(var_val)))])
+        bb_dfs(extra_constraints + [(r_row, ">=", float(math.ceil(var_val)))])
+
+    bb_dfs([])
+    if global_best["x"] is None: return None
+    return {
+        "status": "Optimal",
+        "objective_value": round(global_best["obj"] if sense == "max" else -global_best["obj"], 4),
+        "variables": {vars_list[i]: round(global_best["x"][i], 4) for i in range(len(vars_list))}
+    }

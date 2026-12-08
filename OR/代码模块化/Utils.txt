@@ -1,0 +1,168 @@
+# ================================================================
+# 模块: Utils (辅助工具函数)
+# 来源: OR_Solver2.py Part 5
+# 功能: 数值格式化、模型规范化、各类打印函数
+# 依赖: import math
+# ================================================================
+
+import math
+
+
+def _fmt(val):
+    """格式化数值用于显示"""
+    if isinstance(val, float):
+        if val == float('inf'):
+            return "+inf"
+        if val == float('-inf'):
+            return "-inf"
+        if abs(val) < 1e-10:
+            return "0"
+        if abs(val - round(val)) < 1e-10:
+            return str(int(round(val)))
+        return f"{val:.4f}"
+    return str(val)
+
+
+def normalize_model(model):
+    """
+    补全模型缺失的字段（var_types, var_bounds），
+    使任意模型都能通过 build_dual_model 等函数处理。
+    """
+    if "var_types" not in model or not model["var_types"]:
+        model["var_types"] = {v: "实数" for v in model["variables"]}
+    if "var_bounds" not in model or not model["var_bounds"]:
+        model["var_bounds"] = {v: (0.0, math.inf) for v in model["variables"]}
+    return model
+
+
+def print_model(model, title=""):
+    """格式化打印线性规划模型"""
+    sep = "=" * 60
+    print(f"\n{sep}")
+    if title:
+        print(f"  {title}")
+        print(sep)
+
+    obj = model["objectives"][0]
+    sense_str = "最大化 (Max)" if obj["sense"] == "max" else "最小化 (Min)"
+    terms = []
+    for i, v in enumerate(model["variables"]):
+        if obj["c"][i] != 0:
+            terms.append(f"{_fmt(obj['c'][i])}*{v}")
+    print(f"  目标函数: {sense_str}  {' + '.join(terms)}")
+    print(f"  决策变量: {', '.join(model['variables'])}")
+
+    if "var_bounds" in model and model["var_bounds"]:
+        print(f"  变量边界:")
+        for v in model["variables"]:
+            lb, ub = model["var_bounds"].get(v, (0.0, math.inf))
+            print(f"    {v}: [{_fmt(lb)}, {_fmt(ub)}]")
+
+    print(f"  约束条件 ({len(model['A'])} 条):")
+    for i, name in enumerate(model["con_names"]):
+        row = model["A"][i]
+        terms = []
+        for j, v in enumerate(model["variables"]):
+            if j < len(row) and row[j] != 0:
+                terms.append(f"{_fmt(row[j])}*{v}")
+        expr = " + ".join(terms) if terms else "0"
+        print(f"    [{name}]  {expr}  {model['con_types'][i]}  {_fmt(model['b'][i])}")
+    print(sep)
+
+
+def print_standard_model(std_model, title=""):
+    """格式化打印标准型模型"""
+    sep = "-" * 60
+    print(f"\n{sep}")
+    if title:
+        print(f"  {title}")
+        print(sep)
+    print(f"  统一目标方向: Max")
+    print(f"  变量空间: {std_model['variables']}")
+    print(f"  原始变量数: {std_model['original_var_count']}")
+    print(f"  松弛/剩余变量数: {std_model['slack_var_count']}")
+    print(f"  人工变量数: {std_model['artificial_var_count']}")
+    print(f"  从 Min 转换: {'是' if std_model['is_converted_from_min'] else '否'}")
+    print(f"  初始基变量: {[std_model['variables'][i] for i in std_model['initial_basis']]}")
+    print(f"  目标系数 c: [{', '.join(_fmt(x) for x in std_model['c'])}]")
+    print(f"  右端项 b:   [{', '.join(_fmt(x) for x in std_model['b'])}]")
+    print(sep)
+
+
+def print_solve_result(solve_result, original_model):
+    """格式化打印求解结果"""
+    sep = "=" * 60
+    print(f"\n{sep}")
+    print(f"  求解结果")
+    print(sep)
+
+    status_map = {
+        "Optimal": "最优解 (Optimal)",
+        "Unbounded": "无界解 (Unbounded)",
+        "Infeasible": "无可行解 (Infeasible)",
+        "Unknown": "未知 (可能循环)"
+    }
+    print(f"  求解状态: {status_map.get(solve_result['status'], solve_result['status'])}")
+
+    if "message" in solve_result:
+        print(f"  说明: {solve_result['message']}")
+
+    if solve_result["status"] != "Optimal":
+        print(sep)
+        return
+
+    sense = original_model["objectives"][0]["sense"]
+    val_label = "最优值 (Max)" if sense == "max" else "最优值 (Min)"
+    print(f"  {val_label}: {_fmt(solve_result['optimal_value'])}")
+    print(f"  迭代次数: {solve_result.get('iterations', 'N/A')}")
+    print(f"  决策变量取值:")
+    for var, val in solve_result["solution"].items():
+        print(f"    {var} = {_fmt(val)}")
+    print(sep)
+
+
+def print_sensitivity(sensitivity_res, original_model):
+    """格式化打印敏感度分析结果"""
+    sep = "=" * 60
+    print(f"\n{sep}")
+    print(f"  影子价格与灵敏度分析")
+    print(sep)
+
+    if "message" in sensitivity_res:
+        print(f"  {sensitivity_res['message']}")
+        print(sep)
+        return
+
+    # 资源分析 — 通过约束名映射
+    resource_analysis = sensitivity_res["resource_analysis"]
+    con_names = original_model["con_names"]
+    con_types = original_model["con_types"]
+
+    # 只有不带松弛变量的 == 约束不参与分析，其余约束依次对应
+    res_idx = 0
+    print(f"\n  [资源/约束分析 (RHS 灵敏度)]")
+    for i, name in enumerate(con_names):
+        if res_idx >= len(resource_analysis):
+            print(f"    -> 约束 [{name}] ({con_types[i]}):")
+            print(f"       (等式约束无松弛变量，影子价格请参考对偶变量)")
+            continue
+        analysis = resource_analysis[res_idx]
+        res_idx += 1
+        print(f"    -> 约束 [{name}] ({con_types[i]}):")
+        print(f"       影子价格 (Shadow Price):     {_fmt(analysis['shadow_price'])}")
+        print(f"       允许减少 (Allowable Decrease): {_fmt(analysis['allowable_decrease'])}")
+        print(f"       允许增加 (Allowable Increase): {_fmt(analysis['allowable_increase'])}")
+
+    # 系数分析
+    print(f"\n  [目标函数系数分析 (价格灵敏度)]")
+    for var_name, analysis in sensitivity_res["coefficient_analysis"].items():
+        print(f"    -> 变量 [{var_name}] (当前系数: {_fmt(analysis['current_c'])})")
+        print(f"       允许降价 (Allowable Decrease): {_fmt(analysis['allowable_decrease'])}")
+        print(f"       允许涨价 (Allowable Increase): {_fmt(analysis['allowable_increase'])}")
+
+    print(sep)
+
+
+def print_dual_model(dual_model, title="对偶问题模型"):
+    """格式化打印对偶问题模型"""
+    print_model(dual_model, title=title)

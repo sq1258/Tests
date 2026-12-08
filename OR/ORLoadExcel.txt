@@ -1,0 +1,98 @@
+import math
+from openpyxl import load_workbook
+
+def load_lp_model_from_excel(file_path):
+    """
+    从标准 Excel 模板中读取并构建底层线性规划数据结构
+    """
+    wb = load_workbook(file_path, data_only=True)
+    
+    # ------------------ 1. 读取变量属性 ------------------
+    var_sheet = wb["Variables"]
+    variables = []
+    var_types = {}
+    var_bounds = {}
+    
+    # 从第二行开始读（跳过表头：变量名, 数值类型, 约束类型, 所需数值...）
+    for row in var_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]: continue
+        var_name = str(row[0]).strip()
+        v_type = str(row[1]).strip() if row[1] else "实数"
+        bound_type = str(row[2]).strip() if row[2] else ""
+        
+        variables.append(var_name)
+        var_types[var_name] = v_type
+        
+        # 解析边界 (下界, 上界)
+        lb, ub = 0.0, math.inf # 默认非负
+        if bound_type == "=":
+            lb = ub = float(row[3])
+        elif bound_type == "<=":
+            lb = -math.inf; ub = float(row[3])
+        elif bound_type == ">=":
+            lb = float(row[3]); ub = math.inf
+        elif bound_type == "区间":
+            lb = float(row[3])
+            ub = float(row[4]) if row[4] is not None else math.inf
+        elif bound_type == "不可取值":
+            # 单纯形法暂不支持离散不可取，先记录，松弛为全实数空间
+            lb, ub = -math.inf, math.inf
+            
+        var_bounds[var_name] = (lb, ub)
+
+    # ------------------ 2. 读取目标函数 ------------------
+    obj_sheet = wb["Objectives"]
+    objectives = []
+    # 第一行是表头，包含变量名对齐
+    header = [cell for cell in next(obj_sheet.iter_rows(max_row=1, values_only=True))]
+    var_indices = {name: i for i, name in enumerate(header) if name in variables}
+    
+    for row in obj_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]: continue
+        sense = "max" if "大" in str(row[0]) else "min"
+        
+        # 提取系数列表，未填默认补 0.0
+        c_vector = [0.0] * len(variables)
+        for var_name, idx in var_indices.items():
+            if idx < len(row) and row[idx] is not None:
+                c_vector[variables.index(var_name)] = float(row[idx])
+                
+        objectives.append({"sense": sense, "c": c_vector})
+
+    # ------------------ 3. 读取约束条件 ------------------
+    con_sheet = wb["Constraints"]
+    con_names = []
+    A_matrix = []
+    b_vector = []
+    con_types = []
+    
+    con_header = [cell for cell in next(con_sheet.iter_rows(max_row=1, values_only=True))]
+    # 找到符号列和b列的索引
+    sign_idx = con_header.index("符号")
+    b_idx = con_header.index("b")
+    
+    for row in con_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]: continue
+        con_names.append(str(row[0]).strip())
+        con_types.append(str(row[sign_idx]).strip())
+        b_vector.append(float(row[b_idx]) if row[b_idx] is not None else 0.0)
+        
+        # 提取 A 矩阵系数（符号列之前的所有 An 列）
+        a_row = []
+        for i in range(1, sign_idx):
+            val = float(row[i]) if row[i] is not None else 0.0
+            a_row.append(val)
+        A_matrix.append(a_row)
+
+    # ------------------ 4. 封装标准数据模型 ------------------
+    lp_model = {
+        "variables": variables,       # 变量名列表 ['x1', 'x2', ...]
+        "var_types": var_types,       # 变量类型字典 {'x1': '整型'}
+        "var_bounds": var_bounds,     # 变量上下界 {(lb, ub)}
+        "objectives": objectives,     # 目标函数列表 [{'sense': 'max', 'c': [...]}]
+        "con_names": con_names,       # 约束名称列表 ['资源a', ...]
+        "A": A_matrix,                # 约束系数二维列表 (m x n)
+        "con_types": con_types,       # 约束符号列表 ['=', '<=', ...]
+        "b": b_vector                 # 右端项列表 [...]
+    }
+    return lp_model

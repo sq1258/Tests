@@ -1,0 +1,305 @@
+# ================================================================
+# 模块: SolveTwoPhase (两阶段单纯形法求解)
+# 来源: OR_Solver2.py Part 7
+# 功能: 两阶段单纯形法求解器（含Bland规则防退化循环）
+# 依赖: 无外部依赖 (调用 Utils._fmt 用于表格显示)
+# ================================================================
+
+
+def solve_simplex_two_phase(standard_model):
+    """
+    两阶段单纯形法求解器（完全手写，不依赖任何外部优化库）
+    输入：经过 transform_to_standard_form 转换后的标准型模型
+    """
+    variables = standard_model["variables"]
+    c_orig_std = list(standard_model["c"]) # 原始目标函数系数（已统一为max）
+    A_orig = [list(row) for row in standard_model["A"]]
+    b_orig = list(standard_model["b"])
+    initial_basis = list(standard_model["initial_basis"])
+    n_orig_vars = standard_model["original_var_count"]
+    n_slack = standard_model["slack_var_count"]
+    n_art = standard_model["artificial_var_count"]
+    n_total = len(variables)
+    m = len(A_orig)
+
+    # 辅助函数：计算当前基下的检验数 (Reduced Costs)
+    def calc_reduced_costs(tab, bas, obj_coefficients):
+        rc = [0.0] * n_total
+        for j in range(n_total):
+            z_j = 0.0
+            for i in range(m):
+                c_b = obj_coefficients[bas[i]]
+                z_j += c_b * tab[i][j]
+            rc[j] = obj_coefficients[j] - z_j
+        return rc
+
+    # 辅助函数：打印单纯形表(当原始变量数 < 5 时展示计算过程)
+    def _print_simplex_tableau(tab, bas, obj_coefficients, phase_label, it_num,
+                               entering=-1, leaving=-1):
+        print(f"\n  ----- {phase_label} 单纯形表 [迭代 {it_num}] -----")
+        col_w = 10
+        var_col_w = 8   # 基变量列显示宽度(按终端列计算)
+
+        def _disp_w(s):
+            """计算字符串在终端中的显示宽度(CJK 双宽)"""
+            w = 0
+            for ch in s:
+                w += 2 if ord(ch) > 0x7F else 1
+            return w
+
+        def _pad_r(s, width):
+            """右对齐填充至指定显示宽度"""
+            return " " * max(0, width - _disp_w(s)) + s
+
+        def _pad_l(s, width):
+            """左对齐填充至指定显示宽度"""
+            return s + " " * max(0, width - _disp_w(s))
+
+        def _fmt_cb(val):
+            """格式化 CB 值，阶段二人工变量惩罚系数显示为 -M"""
+            if val <= -1e14:
+                return "-M"
+            return _fmt(val)
+
+        # 列头: CB | 基变量 | b | 各变量系数 ...
+        header = _pad_r("CB", col_w) + " | " + _pad_l("基变量", var_col_w) + " | " + _pad_r("b", col_w) + " |"
+        for j in range(n_total):
+            header += _pad_r(variables[j], col_w)
+        print(header)
+        print("-" * _disp_w(header))
+        # 各基变量行
+        for i in range(m):
+            bvar = variables[bas[i]]
+            cb_val = obj_coefficients[bas[i]]
+            row_str = _pad_r(_fmt_cb(cb_val), col_w) + " | " + _pad_l(bvar, var_col_w) + " | " + _pad_r(_fmt(tab[i][-1]), col_w) + " |"
+            for j in range(n_total):
+                cell = _fmt(tab[i][j])
+                if i == leaving and j == entering:
+                    # 用方括号标出主元(出基/入基交叉点)
+                    row_str += "[" + _pad_r(cell, col_w - 2) + "]"
+                else:
+                    row_str += _pad_r(cell, col_w)
+            print(row_str)
+        # 检验数行 (sigma_j)
+        rc_line = " " * col_w + " | " + _pad_l("检验数σ", var_col_w) + " | "
+        obj_val = sum(obj_coefficients[bas[i]] * tab[i][-1] for i in range(m))
+        rc_line += _pad_r(_fmt(obj_val), col_w) + " |"
+        for j in range(n_total):
+            zj = 0.0
+            for i in range(m):
+                zj += obj_coefficients[bas[i]] * tab[i][j]
+            sigma = obj_coefficients[j] - zj
+            rc_line += _pad_r(_fmt_cb(sigma), col_w)
+        print(rc_line)
+        if entering >= 0 and leaving >= 0:
+            print(f"  >> 进基变量: {variables[entering]}   出基变量: {variables[bas[leaving]]}")
+        print("-" * _disp_w(header))
+
+    # 辅助函数：单纯形法核心迭代循环（转轴核心逻辑）
+    def run_simplex_loop(tab, bas, obj_coefficients, max_iters=500,
+                         phase_label="", show_tableau=False):
+        it = 0
+        # 打印初始单纯形表(迭代0)
+        if show_tableau:
+            _print_simplex_tableau(tab, bas, obj_coefficients, phase_label, 0)
+        while it < max_iters:
+            it += 1
+            rc = calc_reduced_costs(tab, bas, obj_coefficients)
+            
+            # 最优性检验：找最大的正检验数进基
+            entering_var = -1
+            max_rc = 1e-9
+            for j in range(n_total):
+                # 如果是阶段二，且由于保留了人工变量列，限制人工变量再进基
+                if len(obj_coefficients) == n_total and obj_coefficients[j] == -1e15: 
+                    continue
+                if rc[j] > max_rc:
+                    max_rc = rc[j]
+                    entering_var = j
+            
+            if entering_var == -1:
+                return "Optimal", it, rc # 找不到进基变量，达到当前目标最优
+                
+            # 选出基变量 (最小比值原则)
+            leaving_row = -1
+            min_ratio = float('inf')
+            tied_rows = []
+            for i in range(m):
+                val = tab[i][entering_var]
+                if val > 1e-9:
+                    ratio = tab[i][-1] / val
+                    if ratio < min_ratio - 1e-9:
+                        min_ratio = ratio
+                        leaving_row = i
+                        tied_rows = [i]
+                    elif abs(ratio - min_ratio) <= 1e-9:
+                        tied_rows.append(i)
+                        
+            if leaving_row == -1:
+                return "Unbounded", it, rc # 无法出基，原问题无界
+                
+            # 退化检测: 最小比值≈0 => 处于退化顶点(基变量取值为0)
+            # 多个基可行解对应同一顶点，朴素 Dantzig 规则可能循环。
+            # 回退到 Bland 规则: 进基选下标最小的正检验数变量，出基在并列行中
+            # 选基变量下标最小者。Bland 规则理论上保证单纯形法不会循环。
+            if min_ratio < 1e-9:
+                # (a) 重新以 Bland 规则选进基变量: 下标最小的正检验数变量
+                blad_entering = -1
+                for j in range(n_total):
+                    # 阶段二限制人工变量再进基
+                    if len(obj_coefficients) == n_total and obj_coefficients[j] == -1e15:
+                        continue
+                    if rc[j] > 1e-9:
+                        blad_entering = j
+                        break
+                if blad_entering != -1:
+                    entering_var = blad_entering
+                    # (b) 用新进基变量重做比值检验
+                    leaving_row = -1
+                    min_ratio = float('inf')
+                    tied_rows = []
+                    for i in range(m):
+                        val = tab[i][entering_var]
+                        if val > 1e-9:
+                            ratio = tab[i][-1] / val
+                            if ratio < min_ratio - 1e-9:
+                                min_ratio = ratio
+                                leaving_row = i
+                                tied_rows = [i]
+                            elif abs(ratio - min_ratio) <= 1e-9:
+                                tied_rows.append(i)
+                    if leaving_row == -1:
+                        return "Unbounded", it, rc
+                    # (c) 并列行中选基变量下标最小者(Bland 出基规则)
+                    if len(tied_rows) > 1:
+                        best_idx = None
+                        best_basis_var = float('inf')
+                        for r in tied_rows:
+                            bv = bas[r]
+                            if bv < best_basis_var:
+                                best_basis_var = bv
+                                best_idx = r
+                        leaving_row = best_idx
+                # blad_entering == -1 时无正检验数变量，保持原选择即可
+                
+            # 旋转操作 (手写 Gauss-Jordan 消元)
+            pivot_element = tab[leaving_row][entering_var]
+            for j in range(len(tab[leaving_row])):
+                tab[leaving_row][j] /= pivot_element
+                
+            for i in range(m):
+                if i != leaving_row:
+                    factor = tab[i][entering_var]
+                    for j in range(len(tab[i])):
+                        tab[i][j] -= factor * tab[leaving_row][j]
+                        
+            # 旋转完成后、基更新前打印(此时bas[leaving_row]仍指向旧出基变量)
+            if show_tableau:
+                _print_simplex_tableau(tab, bas, obj_coefficients, phase_label, it,
+                                       entering=entering_var, leaving=leaving_row)
+            bas[leaving_row] = entering_var
+            
+        return "Unknown", it, None
+
+    # ================================================================
+    #  【阶段一】消除人工变量
+    #  目标：最小化人工变量之和 => 最大化 w = - (a_1 + a_2 + ...)
+    # ================================================================
+    
+    # 1. 初始化阶段一单纯形表（保留全维度列空间，方便后续后处理）
+    phase1_tableau = [list(row) + [b_orig[i]] for i, row in enumerate(A_orig)]
+    phase1_basis = list(initial_basis)
+    
+    # 2. 构建阶段一的目标函数：人工变量系数为 -1.0，其余为 0.0
+    phase1_c = [0.0] * n_total
+    for i in range(n_total - n_art, n_total):
+        phase1_c[i] = -1.0
+        
+    # 3. 运行阶段一迭代
+    show_tab = (n_orig_vars < 5)  # 原始变量数<5时展示计算过程
+    p1_status, p1_iters, _ = run_simplex_loop(
+        phase1_tableau, phase1_basis, phase1_c,
+        phase_label="阶段一(消人工变量)", show_tableau=show_tab)
+    
+    if p1_status == "Unknown":
+        return {"status": "Unknown", "message": "两阶段法验证：阶段一达到最大迭代次数，可能陷入循环。"}
+        
+    # 4. 检查阶段一的最优目标值是否为 0
+    phase1_obj_val = sum(phase1_c[phase1_basis[i]] * phase1_tableau[i][-1] for i in range(m))
+    if abs(phase1_obj_val) > 1e-5:
+        return {"status": "Infeasible", "message": "两阶段法验证：原问题无可行解（人工变量无法消除）"}
+
+    # ================================================================
+    #  【阶段二】求解原问题
+    #  目标：恢复原目标函数系数，通过"大惩罚"阻止人工变量再次进基
+    # ================================================================
+    
+    # 1. 保持单纯形表物理维度完全不动，确保逆基矩阵 B_inv 的物理列索引一致
+    phase2_tableau = [list(row) for row in phase1_tableau]
+    phase2_basis = list(phase1_basis)
+    
+    # 2. 重新构建目标函数系数：原始与松弛变量用原系数，人工变量给予极小值防止进基
+    phase2_c = list(c_orig_std)
+    for i in range(n_total - n_art, n_total):
+        phase2_c[i] = -1e15  # 软禁人工变量，等价于将其从决策空间剔除
+
+    # 3. 特殊退化处理：如果有残留的人工变量仍在基中（取值必定为0），将其强制转轴交换出去
+    if show_tab and any(phase2_basis[i] >= (n_total - n_art) for i in range(m)):
+        print("\n  ----- 退化处理: 残留人工变量强制转轴 -----")
+    for i in range(m):
+        if phase2_basis[i] >= (n_total - n_art):
+            swapped = False
+            for j in range(n_total - n_art):
+                if j not in phase2_basis and abs(phase2_tableau[i][j]) > 1e-5:
+                    if show_tab:
+                        print(f"  >> 行{i}: 人工变量 {variables[phase2_basis[i]]} 换出, "
+                              f"{variables[j]} 换入")
+                    pivot_element = phase2_tableau[i][j]
+                    for col in range(len(phase2_tableau[i])):
+                        phase2_tableau[i][col] /= pivot_element
+                    for row_idx in range(m):
+                        if row_idx != i:
+                            factor = phase2_tableau[row_idx][j]
+                            for col in range(len(phase2_tableau[row_idx])):
+                                phase2_tableau[row_idx][col] -= factor * phase2_tableau[i][col]
+                    phase2_basis[i] = j
+                    swapped = True
+                    break
+            if not swapped:
+                if show_tab:
+                    print(f"  >> 行{i}: 人工变量 {variables[phase2_basis[i]]} 无法换出"
+                          " (冗余约束, 保留)")
+
+    # 4. 运行阶段二迭代
+    p2_status, p2_iters, final_rc = run_simplex_loop(
+        phase2_tableau, phase2_basis, phase2_c,
+        phase_label="阶段二(求原问题最优)", show_tableau=show_tab)
+    
+    if p2_status == "Unbounded":
+        return {"status": "Unbounded", "message": "两阶段法验证：原问题无界！"}
+    if p2_status == "Unknown":
+        return {"status": "Unknown", "message": "两阶段法验证：阶段二达到最大迭代次数，可能陷入循环。"}
+
+    # 5. 提取并恢复全空间的解字典
+    full_solution = {var: 0.0 for var in variables}
+    for i in range(m):
+        full_solution[variables[phase2_basis[i]]] = phase2_tableau[i][-1]
+        
+    # 6. 计算最终最优目标值
+    opt_val = sum(c_orig_std[phase2_basis[i]] * phase2_tableau[i][-1] for i in range(m))
+    if standard_model["is_converted_from_min"]:
+        opt_val = -opt_val
+
+    # 7. 为后处理的敏感度分析重新计算一次干净的、不含惩罚项的真实检验数
+    clean_rc = calc_reduced_costs(phase2_tableau, phase2_basis, c_orig_std)
+
+    return {
+        "status": "Optimal",
+        "optimal_value": opt_val,
+        "solution": {v: full_solution[v] for v in variables[:n_orig_vars]},
+        "full_solution": full_solution,
+        "final_tableau": phase2_tableau, 
+        "final_basis": phase2_basis,
+        "reduced_costs": clean_rc, # 传递干净的真实检验数给敏感度分析
+        "iterations": p1_iters + p2_iters
+    }

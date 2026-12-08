@@ -1,0 +1,140 @@
+# ================================================================
+# 模块: ORLoadExcel
+# 来源: OR_Solver2.py Part 1
+# 功能: 从标准 Excel 模板读取线性规划模型
+# 依赖: import math; openpyxl (可选)
+# ================================================================
+
+import math
+import sys
+
+# openpyxl 仅在读取 Excel 时需要，非 Excel 模式可缺省
+try:
+    from openpyxl import load_workbook
+    _HAS_OPENPYXL = True
+except ImportError:
+    _HAS_OPENPYXL = False
+
+
+def load_lp_model_from_excel(file_path):
+    """
+    从标准 Excel 模板中读取并构建底层线性规划数据结构。
+
+    Excel 需包含三个工作表:
+      - Variables:   变量名 | 数值类型 | 约束类型 | 所需数值(下界) | (上界)
+      - Objectives:  方向(最大/最小) | x1 | x2 | ...
+      - Constraints: 约束名 | x1系数 | ... | 符号 | b
+    """
+    if not _HAS_OPENPYXL:
+        raise ImportError("读取 Excel 需要 openpyxl 库，请执行: pip install openpyxl")
+
+    wb = load_workbook(file_path, data_only=True)
+
+    # 兼容不同的 sheet 命名: Objectives/Objective, Constraints/Constraint, Variables/Bound
+    def _get_sheet(wb, names):
+        for name in names:
+            if name in wb.sheetnames:
+                return wb[name]
+        raise KeyError(f"找不到工作表，期望以下名称之一: {names}")
+
+    var_sheet   = _get_sheet(wb, ["Variables", "Bound"])
+    obj_sheet   = _get_sheet(wb, ["Objectives", "Objective"])
+    con_sheet   = _get_sheet(wb, ["Constraints", "Constraint"])
+
+    # ---------- 1. 读取变量属性 ----------
+    variables = []
+    var_types = {}
+    var_bounds = {}
+
+    for row in var_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]:
+            continue
+        var_name = str(row[0]).strip()
+        v_type = str(row[1]).strip() if row[1] else "实数"
+        bound_type = str(row[2]).strip() if row[2] else ""
+
+        variables.append(var_name)
+        var_types[var_name] = v_type
+
+        # 解析边界 (下界, 上界)
+        lb, ub = 0.0, math.inf  # 默认非负
+        if bound_type == "=":
+            lb = ub = float(row[3])
+        elif bound_type == "<=":
+            lb = -math.inf
+            ub = float(row[3])
+        elif bound_type == ">=":
+            lb = float(row[3])
+            ub = math.inf
+        elif bound_type == "区间":
+            lb = float(row[3])
+            ub = float(row[4]) if row[4] is not None else math.inf
+        elif bound_type == "不可取值":
+            lb, ub = -math.inf, math.inf
+
+        var_bounds[var_name] = (lb, ub)
+
+    # ---------- 2. 读取目标函数 ----------
+    objectives = []
+    header = [cell for cell in next(obj_sheet.iter_rows(max_row=1, values_only=True))]
+    var_indices = {name: i for i, name in enumerate(header) if name in variables}
+
+    for row in obj_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]:
+            continue
+        sense = "max" if "大" in str(row[0]) else "min"
+
+        c_vector = [0.0] * len(variables)
+        for var_name, idx in var_indices.items():
+            if idx < len(row) and row[idx] is not None:
+                c_vector[variables.index(var_name)] = float(row[idx])
+
+        objectives.append({"sense": sense, "c": c_vector})
+
+    # ---------- 3. 读取约束条件 ----------
+    con_names = []
+    A_matrix = []
+    b_vector = []
+    con_types = []
+
+    con_header = [cell for cell in next(con_sheet.iter_rows(max_row=1, values_only=True))]
+    sign_idx = con_header.index("符号")
+    b_idx = con_header.index("b")
+
+    # 优先按变量名匹配列位置（兼容列头为 x1/x2 或 An1/An2 的不同模板）
+    con_var_indices = {}
+    for vi, vname in enumerate(variables):
+        if vname in con_header:
+            con_var_indices[vi] = con_header.index(vname)
+
+    for row in con_sheet.iter_rows(min_row=2, values_only=True):
+        if not row[0]:
+            continue
+        con_names.append(str(row[0]).strip())
+        con_types.append(str(row[sign_idx]).strip())
+        b_vector.append(float(row[b_idx]) if row[b_idx] is not None else 0.0)
+
+        a_row = []
+        for vi in range(len(variables)):
+            if vi in con_var_indices:
+                col_idx = con_var_indices[vi]
+                val = float(row[col_idx]) if col_idx < len(row) and row[col_idx] is not None else 0.0
+            else:
+                # fallback: 按位置读取（约束名列之后依次对应变量）
+                col_idx = 1 + vi
+                val = float(row[col_idx]) if col_idx < len(row) and row[col_idx] is not None else 0.0
+            a_row.append(val)
+        A_matrix.append(a_row)
+
+    # ---------- 4. 封装标准数据模型 ----------
+    lp_model = {
+        "variables": variables,
+        "var_types": var_types,
+        "var_bounds": var_bounds,
+        "objectives": objectives,
+        "con_names": con_names,
+        "A": A_matrix,
+        "con_types": con_types,
+        "b": b_vector
+    }
+    return lp_model

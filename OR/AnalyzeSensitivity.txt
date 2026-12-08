@@ -1,0 +1,105 @@
+def analyze_sensitivity(standard_model, solve_result):
+    """
+    纯 Python 底层实现：影子价格与灵敏度分析器
+    输入：标准模型字典，以及大M单纯形法返回的求解结果字典
+    """
+    if solve_result["status"] != "Optimal":
+        return {"message": "模型未成功求解或无最优解，无法进行灵敏度分析。"}
+
+    # 1. 基础数据准备
+    variables = standard_model["variables"]
+    c_std = list(standard_model["c"])
+    tableau = solve_result["final_tableau"]
+    basis = solve_result["final_basis"]
+    rc = solve_result["reduced_costs"]
+    
+    n_orig = standard_model["original_var_count"]
+    n_slack = standard_model["slack_var_count"]
+    n_art = standard_model["artificial_var_count"]
+    m = len(tableau)
+
+    # 2. 提取逆基矩阵 B_inv (B_inv 存放在最优表中松弛变量/人工变量最初对应的列位置)
+    # 按照前面 transform_to_standard_form 的规则：
+    # 松弛变量开始的索引是 n_orig，共有 n_slack 个
+    B_inv = []
+    for i in range(m):
+        # 截取每行中属于松弛/剩余变量的系数作为逆矩阵的一部分
+        B_inv_row = tableau[i][n_orig : n_orig + n_slack]
+        B_inv.append(B_inv_row)
+
+    # 3. 计算影子价格 (Shadow Prices)
+    # 根据对偶理论，Max问题的影子价格等于最优表中对应松弛变量的检验数的相反数（或绝对值）
+    shadow_prices = []
+    for i in range(n_slack):
+        slack_idx = n_orig + i
+        # 检验数 rc = c - z，对于Max问题，松弛变量的rc的绝对值即为影子价格
+        shadow_prices.append(abs(rc[slack_idx]))
+
+    # 4. 计算右端项 b 的允许波动范围 (Allowable Range for RHS)
+    # 公式：新的 b_RHS = b + delta，保持可行性要求 B_inv * (b + delta) >= 0
+    # 即 B_inv * delta >= -current_RHS_values
+    current_rhs = [tableau[i][-1] for i in range(m)]
+    b_ranges = []
+    
+    for k in range(n_slack): # 遍历每一个约束资源
+        lower_delta = float('-inf')
+        upper_delta = float('inf')
+        
+        for i in range(m):
+            aik = B_inv[i][k] if k < len(B_inv[i]) else 0.0
+            if aik > 1e-9:
+                # delta >= -current_rhs[i] / aik
+                lower_delta = max(lower_delta, -current_rhs[i] / aik)
+            elif aik < -1e-9:
+                # delta <= -current_rhs[i] / aik
+                upper_delta = min(upper_delta, -current_rhs[i] / aik)
+                
+        b_ranges.append({
+            "shadow_price": shadow_prices[k],
+            "allowable_decrease": abs(lower_delta) if lower_delta != float('-inf') else float('inf'),
+            "allowable_increase": upper_delta if upper_delta != float('inf') else float('inf')
+        })
+
+    # 5. 计算目标函数系数 c 的允许波动范围 (Allowable Range for Coefficients)
+    c_ranges = {}
+    for j in range(n_orig):
+        var_name = variables[j]
+        if j not in basis:
+            # 非基变量：减小无限制，增加的上限为其检验数的绝对值
+            c_ranges[var_name] = {
+                "current_c": c_std[j] if not standard_model["is_converted_from_min"] else -c_std[j],
+                "allowable_decrease": float('inf'),
+                "allowable_increase": abs(rc[j])
+            }
+        else:
+            # 基变量：改变会影响所有非基变量的检验数，需要通过比值判定
+            # 找到该非基变量在 basis 中的哪一行
+            row_idx = basis.index(j)
+            lower_delta = float('-inf')
+            upper_delta = float('inf')
+            
+            for col in range(n_orig + n_slack):
+                if col in basis: continue
+                # 排除人工变量干扰
+                val = tableau[row_idx][col]
+                if val > 1e-9:
+                    upper_delta = min(upper_delta, abs(rc[col]) / val)
+                elif val < -1e-9:
+                    lower_delta = max(lower_delta, -abs(rc[col]) / val)
+            
+            # 如果原问题是 min，增减方向需要对调
+            dec = abs(lower_delta) if lower_delta != float('-inf') else float('inf')
+            inc = upper_delta if upper_delta != float('inf') else float('inf')
+            if standard_model["is_converted_from_min"]:
+                dec, inc = inc, dec
+                
+            c_ranges[var_name] = {
+                "current_c": c_std[j] if not standard_model["is_converted_from_min"] else -c_std[j],
+                "allowable_decrease": dec,
+                "allowable_increase": inc
+            }
+
+    return {
+        "resource_analysis": b_ranges,
+        "coefficient_analysis": c_ranges
+    }

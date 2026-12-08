@@ -1,0 +1,40 @@
+if __name__ == "__main__":
+    # 1. 定义从 Excel 或数据源映射过来的基础模型
+    production_model = {
+        "variables": ["x1", "x2"],
+        "objectives": [{"sense": "max", "c": [3.0, 5.0]}], 
+        "con_names": ["材料限制", "最低产量约束"],
+        "A": [
+            [1.0, 2.0],  # x1 + 2*x2 <= 8
+            [1.0, 1.0]   # x1 +   x2 >= 5
+        ],
+        "con_types": ["<=", ">="],
+        "b": [8.0, 5.0]
+    }
+
+    print("=== Step 1: 正在将模型转化为标准型 ===")
+    std_m = transform_to_standard_form(production_model)
+    print(f"扩展后的变量空间: {std_m['variables']}\n")
+
+    print("=== Step 2: 正在调用底层大M单纯形法迭代 ===")
+    sol_res = solve_simplex_big_m(std_m)
+    print(f"求解状态: {sol_res['status']}")
+    print(f"最大利润 (最优解值): {sol_res['optimal_value']} 万元")
+    print(f"生产方案 (决策变量): {sol_res['solution']}\n")
+
+    print("=== Step 3: 自动运行影子价格与灵敏度分析 ===")
+    sensitivity_res = analyze_sensitivity(std_m, sol_res)
+    
+    print("\n【资源与约束分析 (RHS 灵敏度)】:")
+    for idx, name in enumerate(production_model["con_names"]):
+        analysis = sensitivity_res["resource_analysis"][idx]
+        print(f" -> 约束 [{name}]:")
+        print(f"    * 影子价格 (Shadow Price): {analysis['shadow_price']:.2f}")
+        print(f"    * 允许减少量 (Allowable Decrease): {analysis['allowable_decrease']}")
+        print(f"    * 允许增加量 (Allowable Increase): {analysis['allowable_increase']}")
+
+    print("\n【目标函数系数分析 (价格灵敏度)】:")
+    for var_name, analysis in sensitivity_res["coefficient_analysis"].items():
+        print(f" -> 产品 [{var_name}] (当前利润 {analysis['current_c']}):")
+        print(f"    * 允许降价空间 (Allowable Decrease): {analysis['allowable_decrease']}")
+        print(f"    * 允许涨价空间 (Allowable Increase): {analysis['allowable_increase']}")

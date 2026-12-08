@@ -1,0 +1,107 @@
+import math
+
+def build_dual_model(primal_model, obj_index=0):
+    """
+    纯 Python 底层实现：自动构建对偶问题模型
+    :param primal_model: 导入的标准原问题模型字典
+    :param obj_index: 指定处理第几个目标函数（支持多目标接口，默认第一个）
+    :return: 结构完全相同的对偶问题模型字典
+    """
+    # 1. 提取原问题指定的目标函数
+    primal_obj = primal_model["objectives"][obj_index]
+    p_sense = primal_obj["sense"].lower()
+    p_c = primal_obj["c"]
+    p_A = primal_model["A"]
+    p_b = primal_model["b"]
+    p_con_types = primal_model["con_types"]
+    p_var_names = primal_model["variables"]
+    p_con_names = primal_model["con_names"]
+    p_bounds = primal_model["var_bounds"]
+
+    m = len(p_A)     # 原问题约束个数 = 对偶问题变量个数
+    n = len(p_A[0])  # 原问题变量个数 = 对偶问题约束个数
+
+    # 2. 确定对偶问题的目标方向
+    d_sense = "min" if p_sense == "max" else "max"
+    
+    # 3. 对偶问题的目标函数系数 (Dual c) = 原问题的右端项 (Primal b)
+    d_c = [val for val in p_b]
+
+    # 4. 构建对偶变量的名称与边界
+    d_variables = [f"y_{i+1}" for i in range(m)]
+    d_var_types = {y: "实数" for y in d_variables} # 对偶变量默认为实数空间
+    d_var_bounds = {}
+    
+    for i in range(m):
+        y_name = d_variables[i]
+        c_type = p_con_types[i]
+        
+        if p_sense == "max":
+            if c_type == "<=" or c_type == "<":
+                d_var_bounds[y_name] = (0.0, math.inf)        # 对应 >= 0
+            elif c_type == ">=" or c_type == ">":
+                d_var_bounds[y_name] = (-math.inf, 0.0)       # 对应 <= 0
+            elif c_type == "==" or c_type == "=":
+                d_var_bounds[y_name] = (-math.inf, math.inf)  # 自由变量
+        else: # primal sense is min
+            if c_type == "<=" or c_type == "<":
+                d_var_bounds[y_name] = (-math.inf, 0.0)       # 对应 <= 0
+            elif c_type == ">=" or c_type == ">":
+                d_var_bounds[y_name] = (0.0, math.inf)        # 对应 >= 0
+            elif c_type == "==" or c_type == "=":
+                d_var_bounds[y_name] = (-math.inf, math.inf)  # 自由变量
+
+    # 5. 纯 Python 实现矩阵转置：构建对偶约束矩阵 A_dual (n 行 m 列)
+    # A_dual[j][i] = p_A[i][j]
+    d_A = [[p_A[i][j] for i in range(m)] for j in range(n)]
+
+    # 6. 对偶问题的右端项 (Dual b) = 原问题的目标系数 (Primal c)
+    d_b = [val for val in p_c]
+
+    # 7. 根据原变量边界，确定对偶约束的符号 (Dual con_types)
+    d_con_types = []
+    d_con_names = [f"对偶约束_{p_var_names[j]}" for j in range(n)]
+    
+    for j in range(n):
+        v_name = p_var_names[j]
+        lb, ub = p_bounds[v_name]
+        
+        # 判断原变量的符号状态
+        if lb == 0.0 and ub == math.inf:
+            v_status = ">=0"
+        elif lb == -math.inf and ub == 0.0:
+            v_status = "<=0"
+        elif lb == -math.inf and ub == math.inf:
+            v_status = "free"
+        else:
+            # 处理区间或非常规边界（单纯形松弛中视为非负，若有特殊界限后续在单纯形法中会通过两阶段法或大M法处理）
+            v_status = ">=0" if lb >= 0 else "free"
+
+        # 根据原变量状态与原目标方向推导对偶约束符号
+        if p_sense == "max":
+            if v_status == ">=0":
+                d_con_types.append(">=")
+            elif v_status == "<=0":
+                d_con_types.append("<=")
+            else:
+                d_con_types.append("==")
+        else: # primal sense is min
+            if v_status == ">=0":
+                d_con_types.append("<=")
+            elif v_status == "<=0":
+                d_con_types.append(">=")
+            else:
+                d_con_types.append("==")
+
+    # 8. 封装并返回完整的对偶问题数据结构
+    dual_model = {
+        "variables": d_variables,
+        "var_types": d_var_types,
+        "var_bounds": d_var_bounds,
+        "objectives": [{"sense": d_sense, "c": d_c}],
+        "con_names": d_con_names,
+        "A": d_A,
+        "con_types": d_con_types,
+        "b": d_b
+    }
+    return dual_model

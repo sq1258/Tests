@@ -1,0 +1,122 @@
+import math
+
+def transform_to_standard_form(lp_model, obj_index=0):
+    """
+    纯 Python 底层实现：将任意线性规划模型转化为标准型（为两阶段/大M单纯形法做准备）
+    统一目标为 max，确保 b >= 0，自动添加松弛变量、剩余变量和人工变量。
+    """
+    # 1. 提取原模型数据
+    orig_obj = lp_model["objectives"][obj_index]
+    sense = orig_obj["sense"].lower()
+    c_orig = list(orig_obj["c"])
+    A_orig = [list(row) for row in lp_model["A"]]
+    b_orig = list(lp_model["b"])
+    con_types = list(lp_model["con_types"])
+    var_names = list(lp_model["variables"])
+    
+    m = len(A_orig)      # 约束个数
+    n_orig = len(c_orig) # 原始变量个数
+
+    # 2. 统一目标函数为 max 
+    # 如果是 min，则将系数乘以 -1 转换为 max (最后结果取反即可)
+    c_max = [val if sense == "max" else -val for val in c_orig]
+
+    # 3. 处理右端项 b_i < 0 的情况
+    for i in range(m):
+        if b_orig[i] < 0:
+            b_orig[i] = -b_orig[i]
+            A_orig[i] = [-val for val in A_orig[i]]
+            if con_types[i] == "<=":
+                con_types[i] = ">="
+            elif con_types[i] == ">=":
+                con_types[i] = "<="
+
+    # 4. 统计需要增加的变量数量并进行矩阵扩展
+    # 遍历约束，确定需要多少个松弛/剩余变量，以及多少个人工变量
+    slack_surplus_count = 0
+    artificial_count = 0
+    
+    # 记录每一行约束对应的变量类型，方便后续构建单位基矩阵
+    row_info = [] 
+    
+    for i in range(m):
+        if con_types[i] == "<=" or con_types[i] == "<":
+            slack_surplus_count += 1
+            row_info.append({"type": "slack", "idx": slack_surplus_count - 1})
+        elif con_types[i] == ">=" or con_types[i] == ">":
+            slack_surplus_count += 1
+            artificial_count += 1
+            row_info.append({"type": "artificial", "slack_idx": slack_surplus_count - 1, "art_idx": artificial_count - 1})
+        elif con_types[i] == "==" or con_types[i] == "=":
+            artificial_count += 1
+            row_info.append({"type": "artificial", "slack_idx": None, "art_idx": artificial_count - 1})
+
+    # 5. 构建标准型的全变量名称列表
+    std_variables = list(var_names)
+    std_variables += [f"s_{i+1}" for i in range(slack_surplus_count)]
+    std_variables += [f"a_{i+1}" for i in range(artificial_count)]
+    
+    total_vars = len(std_variables)
+
+    # 6. 扩展目标函数系数 c (新变量在目标函数中系数暂设为 0.0)
+    c_std = c_max + [0.0] * (slack_surplus_count + artificial_count)
+
+    # 7. 扩展约束矩阵 A_std (m 行 x total_vars 列)
+    A_std = []
+    slack_ptr = 0
+    art_ptr = 0
+    
+    for i in range(m):
+        # 基础原始变量系数
+        new_row = list(A_orig[i]) 
+        # 填充松弛/剩余变量部分
+        slack_part = [0.0] * slack_surplus_count
+        # 填充人工变量部分
+        art_part = [0.0] * artificial_count
+        
+        info = row_info[i]
+        if info["type"] == "slack":
+            slack_part[slack_ptr] = 1.0
+            slack_ptr += 1
+        elif info["type"] == "artificial":
+            if info["slack_idx"] is not None:
+                slack_part[slack_ptr] = -1.0 # 剩余变量系数为 -1
+                slack_ptr += 1
+            art_part[art_ptr] = 1.0 # 人工变量系数为 1
+            art_ptr += 1
+            
+        new_row.extend(slack_part)
+        new_row.extend(art_part)
+        A_std.append(new_row)
+
+    # 8. 自动识别初始基变量索引 (Basic Variables)
+    # 按照教科书标准，优先选人工变量或松弛变量作为初始基，从而拼出单位阵 I
+    initial_basis = []
+    slack_ptr = 0
+    art_ptr = 0
+    for i in range(m):
+        info = row_info[i]
+        if info["type"] == "slack":
+            # 松弛变量的全局索引 = 原始变量数 + 当前松弛变量指针
+            initial_basis.append(n_orig + slack_ptr)
+            slack_ptr += 1
+        elif info["type"] == "artificial":
+            if info["slack_idx"] is not None:
+                slack_ptr += 1
+            # 人工变量的全局索引 = 原始变量数 + 松弛变量总数 + 当前人工变量指针
+            initial_basis.append(n_orig + slack_surplus_count + art_ptr)
+            art_ptr += 1
+
+    # 9. 封装标准型模型
+    standard_model = {
+        "variables": std_variables,          # 包含 s 和 a 的所有变量名
+        "c": c_std,                          # 统一为 max 的目标函数系数
+        "A": A_std,                          # 扩充后的标准等式矩阵 (m x total_vars)
+        "b": b_orig,                         # 确保非负的右端项
+        "initial_basis": initial_basis,      # 初始基变量的索引列表（长度为 m）
+        "original_var_count": n_orig,        # 记录原始变量数，方便最后解析结果
+        "artificial_var_count": artificial_count, # 人工变量数，大M或两阶段需要
+        "slack_var_count": slack_surplus_count,
+        "is_converted_from_min": (sense == "min") # 记录是否从 min 转换而来
+    }
+    return standard_model

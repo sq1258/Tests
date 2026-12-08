@@ -1,0 +1,121 @@
+# ================================================================
+# 模块: GetNormalProblem
+# 来源: OR_Solver2.py Part 3
+# 功能: 将任意线性规划模型转化为标准型（松弛/剩余/人工变量）
+# 依赖: 无外部依赖
+# ================================================================
+
+
+def transform_to_standard_form(lp_model, obj_index=0):
+    """
+    将任意线性规划模型转化为标准型（为两阶段单纯形法做准备）。
+    统一目标为 max，确保 b >= 0，自动添加松弛变量、剩余变量和人工变量。
+    """
+    # 1. 提取原模型数据
+    orig_obj = lp_model["objectives"][obj_index]
+    sense = orig_obj["sense"].lower()
+    c_orig = list(orig_obj["c"])
+    A_orig = [list(row) for row in lp_model["A"]]
+    b_orig = list(lp_model["b"])
+    con_types = list(lp_model["con_types"])
+    var_names = list(lp_model["variables"])
+
+    m = len(A_orig)
+    n_orig = len(c_orig)
+
+    # 2. 统一目标函数为 max
+    c_max = [val if sense == "max" else -val for val in c_orig]
+
+    # 3. 处理右端项 b_i < 0 的情况
+    for i in range(m):
+        if b_orig[i] < 0:
+            b_orig[i] = -b_orig[i]
+            A_orig[i] = [-val for val in A_orig[i]]
+            if con_types[i] == "<=":
+                con_types[i] = ">="
+            elif con_types[i] == ">=":
+                con_types[i] = "<="
+
+    # 4. 统计需要增加的变量数量
+    slack_surplus_count = 0
+    artificial_count = 0
+    row_info = []
+
+    for i in range(m):
+        if con_types[i] in ("<=", "<"):
+            slack_surplus_count += 1
+            row_info.append({"type": "slack", "idx": slack_surplus_count - 1})
+        elif con_types[i] in (">=", ">"):
+            slack_surplus_count += 1
+            artificial_count += 1
+            row_info.append({"type": "artificial",
+                             "slack_idx": slack_surplus_count - 1,
+                             "art_idx": artificial_count - 1})
+        elif con_types[i] in ("==", "="):
+            artificial_count += 1
+            row_info.append({"type": "artificial",
+                             "slack_idx": None,
+                             "art_idx": artificial_count - 1})
+
+    # 5. 构建标准型的全变量名称列表
+    std_variables = list(var_names)
+    std_variables += [f"s_{i+1}" for i in range(slack_surplus_count)]
+    std_variables += [f"a_{i+1}" for i in range(artificial_count)]
+    total_vars = len(std_variables)
+
+    # 6. 扩展目标函数系数
+    c_std = c_max + [0.0] * (slack_surplus_count + artificial_count)
+
+    # 7. 扩展约束矩阵
+    A_std = []
+    slack_ptr = 0
+    art_ptr = 0
+
+    for i in range(m):
+        new_row = list(A_orig[i])
+        slack_part = [0.0] * slack_surplus_count
+        art_part = [0.0] * artificial_count
+
+        info = row_info[i]
+        if info["type"] == "slack":
+            slack_part[slack_ptr] = 1.0
+            slack_ptr += 1
+        elif info["type"] == "artificial":
+            if info["slack_idx"] is not None:
+                slack_part[slack_ptr] = -1.0  # 剩余变量系数为 -1
+                slack_ptr += 1
+            art_part[art_ptr] = 1.0
+            art_ptr += 1
+
+        new_row.extend(slack_part)
+        new_row.extend(art_part)
+        A_std.append(new_row)
+
+    # 8. 自动识别初始基变量索引
+    initial_basis = []
+    slack_ptr = 0
+    art_ptr = 0
+    for i in range(m):
+        info = row_info[i]
+        if info["type"] == "slack":
+            initial_basis.append(n_orig + slack_ptr)
+            slack_ptr += 1
+        elif info["type"] == "artificial":
+            if info["slack_idx"] is not None:
+                slack_ptr += 1
+            initial_basis.append(n_orig + slack_surplus_count + art_ptr)
+            art_ptr += 1
+
+    # 9. 封装标准型模型
+    standard_model = {
+        "variables": std_variables,
+        "c": c_std,
+        "A": A_std,
+        "b": b_orig,
+        "initial_basis": initial_basis,
+        "original_var_count": n_orig,
+        "artificial_var_count": artificial_count,
+        "slack_var_count": slack_surplus_count,
+        "is_converted_from_min": (sense == "min")
+    }
+    return standard_model

@@ -1,0 +1,83 @@
+# ================================================================
+# 模块: SolveProblem (完整求解流水线)
+# 来源: OR_Solver2.py Part 8
+# 功能: 串联各模块完成 LP 完整求解流程
+# 依赖: GetDualProblem, GetNormalProblem, SolveTwoPhase,
+#       AnalyzeSensitivity, Utils (所有打印/格式化函数)
+# ================================================================
+
+
+def solve_lp(model, obj_index=0, solve_dual=False, verbose=True):
+    """
+    完整的 LP 求解流水线:
+        原问题展示 -> 对偶问题构建 -> 标准型转换 -> 两阶段法求解 -> 敏感度分析
+        (可选) 对偶问题求解
+
+    :param model: 线性规划模型字典
+    :param obj_index: 使用的目标函数索引
+    :param solve_dual: 是否同时求解对偶问题
+    :param verbose: 是否打印详细过程
+    :return: 包含所有结果的字典
+    """
+    # 确保模型字段完整
+    model = normalize_model(dict(model))
+
+    results = {}
+
+    # ---- Step 0: 展示原始模型 ----
+    if verbose:
+        print_model(model, title="原始线性规划模型")
+
+    # ---- Step 1: 构建对偶问题 ----
+    dual_model = build_dual_model(model, obj_index=obj_index)
+    results["dual_model"] = dual_model
+    if verbose:
+        print_dual_model(dual_model, title="对偶问题模型 (自动构建)")
+
+    # ---- Step 2: 转化为标准型 ----
+    std_model = transform_to_standard_form(model, obj_index=obj_index)
+    results["standard_model"] = std_model
+    if verbose:
+        print_standard_model(std_model, title="标准型模型 (松弛/剩余/人工变量已添加)")
+
+    # ---- Step 3: 两阶段单纯形法求解 ----
+    if verbose:
+        print("\n" + "=" * 60)
+        print("  开始两阶段单纯形法求解")
+        print("=" * 60)
+
+    solve_result = solve_simplex_two_phase(std_model)
+    results["solve_result"] = solve_result
+    if verbose:
+        print_solve_result(solve_result, model)
+
+    # ---- Step 4: 敏感度分析 ----
+    if solve_result["status"] == "Optimal":
+        sensitivity_result = analyze_sensitivity(std_model, solve_result)
+        results["sensitivity"] = sensitivity_result
+        if verbose:
+            print_sensitivity(sensitivity_result, model)
+
+    # ---- Step 5 (可选): 求解对偶问题 ----
+    if solve_dual:
+        if verbose:
+            print("\n" + "=" * 60)
+            print("  [附加] 对偶问题求解")
+            print("=" * 60)
+
+        dual_std = transform_to_standard_form(dual_model, obj_index=0)
+        if verbose:
+            print_standard_model(dual_std, title="对偶问题标准型")
+
+        dual_solve = solve_simplex_two_phase(dual_std)
+        results["dual_solve_result"] = dual_solve
+        if verbose:
+            print_solve_result(dual_solve, dual_model)
+
+        if dual_solve["status"] == "Optimal":
+            dual_sens = analyze_sensitivity(dual_std, dual_solve)
+            results["dual_sensitivity"] = dual_sens
+            if verbose:
+                print_sensitivity(dual_sens, dual_model)
+
+    return results
